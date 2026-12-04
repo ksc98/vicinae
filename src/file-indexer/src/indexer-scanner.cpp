@@ -1,6 +1,7 @@
 #include "file-indexer/indexer-scanner.hpp"
 #include "file-indexer/abstract-scanner.hpp"
 #include "file-indexer/log.hpp"
+#include <stdexcept>
 #include <utility>
 
 namespace fs = std::filesystem;
@@ -26,6 +27,9 @@ void IndexerScanner::scan(const Scan &scan) {
                               file_indexer::fileSizeBytesFor(entry.path(), isDirectory));
 
     if (batchedIndex.size() >= INDEX_BATCH_SIZE) {
+      if (file_indexer::isLowOnDiskSpace(file_indexer::cacheDir())) {
+        throw std::runtime_error("not enough free disk space left for the index");
+      }
       m_writer->indexEvents(std::move(batchedIndex));
       batchedIndex = {};
       batchedIndex.reserve(INDEX_BATCH_SIZE);

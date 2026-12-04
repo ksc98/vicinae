@@ -213,3 +213,10 @@ TEST_CASE("splitQueryWords trims and drops empty words") {
   CHECK(splitQueryWords("  hello   yo ") == std::vector<std::string_view>{"hello", "yo"});
   CHECK(splitQueryWords("") == std::vector<std::string_view>{});
 }
+
+TEST_CASE("isLowOnDiskSpace compares available space to the threshold") {
+  auto const dir = std::filesystem::temp_directory_path();
+  CHECK(file_indexer::isLowOnDiskSpace(dir, UINTMAX_MAX));
+  CHECK_FALSE(file_indexer::isLowOnDiskSpace(dir, 0));
+  CHECK_FALSE(file_indexer::isLowOnDiskSpace("/nonexistent/vicinae-fi", UINTMAX_MAX));
+}

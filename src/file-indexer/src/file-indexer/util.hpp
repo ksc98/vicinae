@@ -125,6 +125,17 @@ inline void purgeDbFiles() {
   }
 }
 
+// full scans stop once the filesystem holding the index has less than this left
+inline constexpr std::uintmax_t MIN_FREE_DISK_BYTES = 1ULL << 30;
+
+// false when free space can't be determined, so an unsupported filesystem never blocks indexing
+inline bool isLowOnDiskSpace(const std::filesystem::path &path,
+                             std::uintmax_t minFree = MIN_FREE_DISK_BYTES) {
+  std::error_code ec;
+  auto const info = std::filesystem::space(path, ec);
+  return !ec && info.available < minFree;
+}
+
 inline std::filesystem::path downloadsFolder() { return homeDir() / "Downloads"; }
 inline std::filesystem::path documentsFolder() { return homeDir() / "Documents"; }
 
