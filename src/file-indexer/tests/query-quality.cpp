@@ -401,3 +401,66 @@ TEST_CASE("re-indexing an unchanged entry leaves its row untouched") {
   db.indexEvents({{.type = FileEventType::Delete, .path = file, .eventTime = {}}});
   CHECK_FALSE(db.tracksFile(file));
 }
+
+namespace {
+
+// points the indexer database at an empty cache dir, restoring the previous one on exit
+struct ScratchCacheHome {
+  fs::path root = makeQualityRoot();
+  std::optional<std::string> previous;
+
+  ScratchCacheHome() {
+    if (const char *value = std::getenv("XDG_CACHE_HOME")) { previous = value; }
+    setenv("XDG_CACHE_HOME", root.c_str(), 1);
+  }
+
+  ~ScratchCacheHome() {
+    if (previous) {
+      setenv("XDG_CACHE_HOME", previous->c_str(), 1);
+    } else {
+      unsetenv("XDG_CACHE_HOME");
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+  }
+};
+
+} // namespace
+
+TEST_CASE("a corrupt database is purged") {
+  ScratchCacheHome const cache;
+  fs::create_directories(FileIndexerDatabase::getDatabasePath().parent_path());
+  { std::ofstream{FileIndexerDatabase::getDatabasePath()} << std::string(8192, 'x'); }
+
+  CHECK(FileIndexerDatabase::shouldPurge());
+}
+
+TEST_CASE("a database with a damaged schema page is purged") {
+  ScratchCacheHome const cache;
+  { FileIndexerDatabase{}.init(); }
+
+  {
+    // keep the 100-byte header valid so only loading the schema can notice the damage
+    std::fstream file{FileIndexerDatabase::getDatabasePath(),
+                      std::ios::in | std::ios::out | std::ios::binary};
+    file.seekp(100);
+    file << std::string(1024, '\xa5');
+  }
+
+  CHECK(FileIndexerDatabase::shouldPurge());
+}
+
+TEST_CASE("a database that is only locked is not purged") {
+  ScratchCacheHome const cache;
+  { FileIndexerDatabase{}.init(); }
+
+  sqlite3 *holder = nullptr;
+  REQUIRE(sqlite3_open(FileIndexerDatabase::getDatabasePath().c_str(), &holder) == SQLITE_OK);
+  REQUIRE(sqlite3_exec(holder, "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;", nullptr, nullptr,
+                       nullptr) == SQLITE_OK);
+
+  CHECK_FALSE(FileIndexerDatabase::shouldPurge());
+
+  sqlite3_exec(holder, "ROLLBACK", nullptr, nullptr, nullptr);
+  sqlite3_close(holder);
+}

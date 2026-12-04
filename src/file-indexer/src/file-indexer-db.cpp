@@ -120,6 +120,38 @@ std::string searchFiltersSql() {
 
 fs::path FileIndexerDatabase::getDatabasePath() { return file_indexer::databasePath(); }
 
+bool FileIndexerDatabase::shouldPurge() {
+  std::error_code ec;
+  if (!fs::exists(getDatabasePath(), ec)) return false;
+
+  FileIndexerDatabase db;
+
+  if (!db.isOpen()) {
+    int const code = db.openError() ? db.openError()->code : SQLITE_ERROR;
+
+    if (code == SQLITE_CORRUPT || code == SQLITE_NOTADB) {
+      flog::warn() << "Existing file indexer database is corrupt, starting over";
+      return true;
+    }
+
+    flog::warn() << "Existing file indexer database could not be opened, keeping it";
+    return false;
+  }
+
+  auto const userVersion = db.userVersion();
+
+  if (!userVersion) {
+    flog::warn() << "Could not read file indexer database version, keeping it" << db.m_db.lastError();
+    return false;
+  }
+
+  if (*userVersion == file_indexer::SCHEMA_VERSION) return false;
+
+  flog::info() << "Breaking change detected (current rev=" << file_indexer::SCHEMA_VERSION
+               << ", user version=" << *userVersion << "), starting over... \n";
+  return true;
+}
+
 std::optional<int64_t> FileIndexerDatabase::retrieveFileId(const std::filesystem::path &path) const {
   auto stmt = m_db.prepare("SELECT id FROM indexed_file WHERE path = :path");
   stmt.bind(":path", path.c_str());
@@ -363,6 +395,8 @@ std::vector<FileIndexerDatabase::ScanRecord> FileIndexerDatabase::listScans(Scan
 db::Database &FileIndexerDatabase::database() { return m_db; }
 
 bool FileIndexerDatabase::isOpen() const { return m_db.isOpen(); }
+
+const std::optional<db::OpenError> &FileIndexerDatabase::openError() const { return m_openError; }
 
 std::vector<FileIndexerDatabase::SearchCandidate>
 FileIndexerDatabase::searchCandidates(std::string_view searchQuery, int limit, const SearchOptions &options) {
@@ -726,9 +760,9 @@ std::vector<fs::path> FileIndexerDatabase::listRecentDirectories(int limit) cons
   return dirs;
 }
 
-int FileIndexerDatabase::userVersion() {
+std::optional<int> FileIndexerDatabase::userVersion() {
   auto stmt = m_db.prepare("PRAGMA user_version;");
-  if (!stmt.step()) return 0;
+  if (!stmt.step()) return std::nullopt;
   return stmt.columnInt(0);
 }
 
@@ -750,7 +784,8 @@ FileIndexerDatabase::FileIndexerDatabase() {
   auto result = db::Database::open(getDatabasePath());
 
   if (!result) {
-    flog::error() << result.error();
+    flog::error() << result.error().message;
+    m_openError = std::move(result.error());
     return;
   }
 

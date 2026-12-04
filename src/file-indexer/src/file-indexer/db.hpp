@@ -186,6 +186,11 @@ public:
   }
 };
 
+struct OpenError {
+  int code = SQLITE_ERROR; // primary result code, e.g. SQLITE_BUSY or SQLITE_CORRUPT
+  std::string message;
+};
+
 class Database {
   sqlite3 *m_handle = nullptr;
 
@@ -212,22 +217,33 @@ public:
     return *this;
   }
 
-  static std::expected<Database, std::string> open(const std::filesystem::path &path) {
+  static std::expected<Database, OpenError> open(const std::filesystem::path &path) {
     sqlite3 *handle = nullptr;
     int const rc = sqlite3_open_v2(
         path.c_str(), &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
     if (rc != SQLITE_OK) {
       std::string err = errorString("open", rc, handle, path);
       if (handle) sqlite3_close_v2(handle);
-      return std::unexpected(std::move(err));
+      return std::unexpected(OpenError{.code = rc, .message = std::move(err)});
     }
 
     sqlite3_extended_result_codes(handle, 1);
     sqlite3_busy_timeout(handle, BUSY_TIMEOUT_MS);
 
+    // sqlite3_open_v2 doesn't touch the file. Load the schema here so a locked, unreadable or corrupt file
+    // fails with its own result code: the extension registration below reports every failure as
+    // SQLITE_ERROR.
+    if (int const readRc =
+            sqlite3_exec(handle, "SELECT 1 FROM sqlite_schema LIMIT 1", nullptr, nullptr, nullptr);
+        readRc != SQLITE_OK) {
+      std::string err = errorString("read", readRc, handle, path);
+      sqlite3_close_v2(handle);
+      return std::unexpected(OpenError{.code = readRc & 0xff, .message = std::move(err)});
+    }
+
     if (auto extensionError = registerExtensions(handle)) {
       sqlite3_close_v2(handle);
-      return std::unexpected(std::move(*extensionError));
+      return std::unexpected(OpenError{.message = std::move(*extensionError)});
     }
 
     return Database(handle);

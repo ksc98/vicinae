@@ -26,6 +26,7 @@ class FileIndexerDatabase {
   static constexpr int64_t COMPACT_MIN_FREE_PERCENT = 25;
 
   db::Database m_db;
+  std::optional<db::OpenError> m_openError;
   std::unordered_map<std::string, int64_t> m_mimeTypeIds;
 
   std::optional<int64_t> retrieveFileId(const std::filesystem::path &path) const;
@@ -54,6 +55,11 @@ public:
 
   ScanRecord mapScan(const db::Statement &stmt) const;
   static std::filesystem::path getDatabasePath();
+
+  // true when the existing database can't be reused: it is corrupt, not a database, or from another
+  // schema version. A database that fails to open for any other reason (locked, disk full, I/O error)
+  // is kept, since deleting it would throw away a whole index over a transient error.
+  static bool shouldPurge();
 
   std::optional<ScanRecord> getLastScan(const std::filesystem::path &path, ScanType scanType) const;
   std::optional<FileIndexerDatabase::ScanRecord>
@@ -102,13 +108,14 @@ public:
   std::vector<SearchCandidate> searchSkeletonCandidates(std::string_view searchQuery, int limit,
                                                         const SearchOptions &options = {});
 
-  int userVersion();
+  std::optional<int> userVersion();
   void setUserVersion(int version);
 
   void indexEvents(const std::vector<FileEvent> &events);
 
   void init();
   bool isOpen() const;
+  const std::optional<db::OpenError> &openError() const;
 
   db::Database &database();
 
